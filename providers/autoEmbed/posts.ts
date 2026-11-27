@@ -29,17 +29,16 @@ export const getPosts = async function ({
       const id = result?.imdb_id || result?.id;
       const type = result?.type;
       const image = result?.poster;
-      const rating = result?.imdbRating || result?.rating;
-      const tag = rating ? `${rating}★` : undefined;
       if (id) {
         catalog.push({
           title: title,
           link: `https://v3-cinemeta.strem.io/meta/${type}/${id}.json`,
-          image: image,
           ...(providerValue === "autoEmbed" && /^tt\d+$/.test(id) && (type === "movie" || type === "series")
-            ? {homeImage: `https://postersplus.slokker.cc/poster?imdb_id=${id}&stremio_id=${id}&type=${type}&${POSTERS_PLUS_OPTIONS}`}
-            : {}),
-          tag,
+            ? {
+                image: `https://postersplus.slokker.cc/poster?imdb_id=${id}&stremio_id=${id}&type=${type}&${POSTERS_PLUS_OPTIONS}`,
+                aspectRatio: 16 / 9,
+              }
+            : { image }),
         });
       }
     });
@@ -85,14 +84,11 @@ export const getSearchPosts = async function ({
       const id = result?.imdb_id || result?.id;
       const image = result?.poster;
       const type = result?.type;
-      const rating = result?.imdbRating || result?.rating;
-      const tag = rating ? `${rating}★` : undefined;
       if (id) {
         catalog.push({
           title: title,
           link: `https://v3-cinemeta.strem.io/meta/${type}/${id}.json`,
           image: image,
-          tag,
         });
       }
     });
@@ -106,14 +102,11 @@ export const getSearchPosts = async function ({
       const id = result?.imdb_id || result?.id;
       const image = result?.poster;
       const type = result?.type;
-      const rating = result?.imdbRating || result?.rating;
-      const tag = rating ? `${rating}★` : undefined;
       if (id) {
         catalog.push({
           title: title,
           link: `https://v3-cinemeta.strem.io/meta/${type}/${id}.json`,
           image: image,
-          tag,
         });
       }
     });
