@@ -1,15 +1,20 @@
 import { Post, ProviderContext } from "../types";
 import {
   bridgeCatalogs,
+  getBridge,
   getJson,
   hiddenCatalogs,
   isBlankTitle,
   lookupTitlesEnabled,
   makeRef,
   mapLimit,
+  openSetupPage,
   parseRef,
   readTitles,
   rememberTitles,
+  SETUP_FILTER,
+  SETUP_HELP_FILTER,
+  SETUP_HINT,
 } from "./bridge";
 
 const PAGE = 40;
@@ -173,6 +178,25 @@ export const getPosts = async function ({
   signal?: AbortSignal;
   providerContext: ProviderContext;
 }): Promise<Post[]> {
+  // No manifest saved yet: open the CNCVerse page, where its "Install Addon"
+  // button is rewritten to save the addon link here. Then show the bridge's
+  // first catalog so the tap lands on real content.
+  if (filter === SETUP_HELP_FILTER) {
+    const saved = (await getBridge(providerContext)) || (await openSetupPage(providerContext));
+    if (!saved) throw new Error(SETUP_HINT);
+    try {
+      const list = await bridgeCatalogs(providerContext, signal);
+      const first = list[0];
+      if (first) {
+        const metas = await catalogMetas(providerContext, first.type, first.id, signal);
+        return toPosts(providerContext, metas.slice(0, PAGE), first.type, signal);
+      }
+    } catch {
+      // Fall through: the catalog list is available on the next visit.
+    }
+    return [];
+  }
+  if (filter === SETUP_FILTER) throw new Error(SETUP_HINT);
   const { type, id } = parseRef(filter);
   if (!id) return [];
   const metas = await catalogMetas(providerContext, type, id, signal);
@@ -197,10 +221,14 @@ export const getSearchPosts = async function ({
 }): Promise<Post[]> {
   const query = String(searchQuery || "").trim();
   if (!query || page > 1) return [];
+  let list;
+  try {
+    list = await bridgeCatalogs(providerContext, signal);
+  } catch {
+    return [];
+  }
   const hidden = new Set(await hiddenCatalogs(providerContext));
-  const catalogs = (await bridgeCatalogs(providerContext, signal)).filter(
-    item => !hidden.has(makeRef(item.type, item.id)),
-  );
+  const catalogs = list.filter(item => !hidden.has(makeRef(item.type, item.id)));
   const results = await mapLimit(catalogs, 6, async item => {
     try {
       const metas = await searchCatalog(providerContext, item.type, item.id, query, signal);

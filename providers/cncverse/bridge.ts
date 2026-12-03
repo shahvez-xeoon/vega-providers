@@ -1,18 +1,222 @@
 import { ProviderContext } from "../types";
 
-/** Default CNCVerse Bridge (Stremio addon) endpoint. */
-export const DEFAULT_BRIDGE = "https://cncverse.dpdns.org";
+/**
+ * The bridge is per-user: users run the CNCVerse Bridge app (or a self-hosted
+ * server) and paste its addon URL. There is deliberately no shared default.
+ */
+export const SETUP_FILTER = "other|__setup__";
+/** Tapping this entry opens the CNCVerse page so the user can copy their addon link. */
+export const SETUP_HELP_FILTER = "other|__setup_help__";
 
-/** Reads the optional user override from provider settings. */
-export async function getBridge(providerContext: ProviderContext): Promise<string> {
-  let custom = "";
+export const HELP_URL = "https://cncverse.dpdns.org/";
+
+export const SETUP_HINT =
+  "CNCVerse: set your bridge manifest URL in Provider Manager > CNCVerse > settings " +
+  "(CNCVerse Bridge app > Server tab, the URL ends in /manifest.json) and make sure the bridge is running.";
+
+/**
+ * Runs inside the CNCVerse page. The site builds the profile manifest URL in
+ * `currentManifestUrl` and its install button points at the `stremio://` form;
+ * this rewrites that button to hand the https URL back to Vega instead, so the
+ * user never has to copy and paste it.
+ */
+const SETUP_SCRIPT = `(function () {
+  if (window.__vegaCncSetup) return;
+  window.__vegaCncSetup = true;
+
+  function send(url) {
+    if (!url || !window.ReactNativeWebView) return;
+    try {
+      window.ReactNativeWebView.postMessage(JSON.stringify({
+        __waf: true,
+        data: JSON.stringify({ cncverseManifest: url })
+      }));
+    } catch (e) {}
+  }
+
+  function manifestUrl() {
+    var url = "";
+    try { url = window.currentManifestUrl || ""; } catch (e) {}
+    if (!url) {
+      var btn = document.getElementById("install-btn");
+      if (btn && btn.href) url = String(btn.href);
+    }
+    if (!url) {
+      var pid = "";
+      try { pid = window.pid || ""; } catch (e) {}
+      if (pid) url = location.protocol + "//" + location.host + "/u/" + encodeURIComponent(pid) + "/manifest.json";
+    }
+    url = String(url || "").replace(/^stremio:\\/\\//i, "https://");
+    if (!url || /\\s/.test(url) || url.indexOf("<") !== -1) return "";
+    if (!/\\/manifest\\.json$/i.test(url)) return "";
+    return url;
+  }
+
+  var sent = false;
+  function saveAndSend() {
+    var url = manifestUrl();
+    if (!url) return;
+    if (typeof window.markProfileUsed === "function") {
+      try { window.markProfileUsed(); } catch (e) {}
+    }
+    function go() {
+      if (sent) return;
+      sent = true;
+      send(url);
+    }
+    // The site's own button saves the Dev's Choice selection before handing the
+    // link out; do the same, but never wait forever on that request.
+    if (typeof window.withSavedSelection === "function") {
+      try { window.withSavedSelection(go); } catch (e) { go(); }
+      setTimeout(go, 4000);
+    } else {
+      go();
+    }
+  }
+
+  // The welcome sheet opens on first visit and covers the install button.
+  // Dismiss it as a guest (same as its own close button) so the button is
+  // reachable; never touch a sign-in sheet the user opened themselves.
+  function dismissWelcome() {
+    try {
+      if (window.authMode !== "welcome") return;
+      var modal = document.getElementById("auth-modal");
+      if (!modal || !modal.classList.contains("open")) return;
+      if (typeof window.continueAsGuest === "function") window.continueAsGuest();
+      else if (typeof window.closeAuthModal === "function") window.closeAuthModal(true);
+    } catch (e) {}
+  }
+
+  // Bring "Save to Vega" into view once the sheet is out of the way.
+  var revealed = false;
+  function reveal() {
+    if (revealed) return;
+    var btn = document.getElementById("install-btn");
+    if (!btn) return;
+    try {
+      var modal = document.getElementById("auth-modal");
+      if (modal && modal.classList.contains("open")) return;
+      var vh = window.innerHeight || 0;
+      var rect = btn.getBoundingClientRect();
+      if (vh && rect.top >= 0 && rect.bottom <= vh) {
+        revealed = true;
+        return;
+      }
+      btn.scrollIntoView({ block: "center", behavior: "smooth" });
+      revealed = true;
+    } catch (e) {}
+  }
+
+  function patch() {
+    dismissWelcome();
+    var btn = document.getElementById("install-btn");
+    if (btn) {
+      if (btn.getAttribute("data-vega-save") !== "1") {
+        btn.setAttribute("data-vega-save", "1");
+        btn.onclick = function (ev) {
+          if (ev && ev.preventDefault) ev.preventDefault();
+          if (ev && ev.stopPropagation) ev.stopPropagation();
+          saveAndSend();
+          return false;
+        };
+      }
+      var label = document.getElementById("install-btn-text");
+      if (label && label.textContent !== "Save to Vega") label.textContent = "Save to Vega";
+    }
+    // Profile cards on the hub use this helper; make them save too.
+    if (typeof window.installProfileStremio === "function" && !window.installProfileStremio.__vegaSave) {
+      window.installProfileStremio = function (profileId) {
+        if (typeof window.markProfileUsed === "function") {
+          try { window.markProfileUsed(profileId); } catch (e) {}
+        }
+        send(location.protocol + "//" + location.host + "/u/" + encodeURIComponent(profileId) + "/manifest.json");
+      };
+      window.installProfileStremio.__vegaSave = true;
+    }
+    reveal();
+  }
+
+  patch();
+  setInterval(patch, 500);
+})(); true;`;
+
+/** Pulls the manifest URL out of whatever shape openWebView returns. */
+function readSetupUrl(result: any): string {
+  let payload: any = result?.data;
+  for (let depth = 0; depth < 5; depth++) {
+    if (typeof payload === "string") {
+      try {
+        payload = JSON.parse(payload);
+      } catch {
+        return "";
+      }
+    }
+    if (!payload || typeof payload !== "object") return "";
+    const candidate = payload.cncverseManifest;
+    if (typeof candidate === "string") {
+      const url = candidate.trim();
+      return /^https?:\/\/[^\s<>]+\/manifest\.json$/i.test(url) ? url : "";
+    }
+    payload = payload.data;
+  }
+  return "";
+}
+
+/**
+ * Opens the CNCVerse page and waits for the user to tap "Save to Vega" there.
+ * The manifest URL is stored in settings automatically; returns "" when the
+ * dialog was cancelled or the page could not be opened.
+ */
+export async function openSetupPage(providerContext: ProviderContext): Promise<string> {
+  const openWebView = providerContext?.openWebView;
+  if (typeof openWebView !== "function") return "";
   try {
-    custom = (await providerContext.kvStore?.get<string>("cncverse_bridgeUrl")) || "";
+    const result = await openWebView(HELP_URL, {
+      title: "Configure the settings",
+      description: "Click Save to Vega to add.",
+      force: true,
+      injectedJavaScript: SETUP_SCRIPT,
+    });
+    const url = readSetupUrl(result);
+    if (!url) return "";
+    await providerContext.kvStore?.set("cncverse_bridgeUrl", url);
+    return url;
+  } catch {
+    // Cancelled or blocked: callers fall back to the settings hint.
+    return "";
+  }
+}
+
+/**
+ * Accepts whatever the bridge app shows the user — a full addon URL such as
+ * `http://192.168.1.5:8080/manifest.json`, a `stremio://` install link, a
+ * manifest URL with a trailing slash or query — and returns the base URL the
+ * rest of the provider appends paths to. Returns "" when it is not a URL.
+ */
+export function normalizeBridge(value: unknown): string {
+  let base = String(value || "").trim();
+  if (!base) return "";
+  base = base.replace(/^stremio:\/\//i, "https://");
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(base)) base = `https://${base}`;
+  base = base
+    .split("#")[0]
+    .split("?")[0]
+    .replace(/\/+$/, "")
+    .replace(/\/manifest\.json$/i, "")
+    .replace(/\/+$/, "");
+  if (/\s/.test(base)) return "";
+  return /^https?:\/\/[^/]+(\/.*)?$/i.test(base) ? base : "";
+}
+
+/** The bridge base URL saved in settings, or "" until the user sets one. */
+export async function getBridge(providerContext: ProviderContext): Promise<string> {
+  let custom: unknown = "";
+  try {
+    custom = await providerContext.kvStore?.get<string>("cncverse_bridgeUrl");
   } catch {
     custom = "";
   }
-  const base = String(custom || DEFAULT_BRIDGE).trim().replace(/\/+$/, "");
-  return /^https?:\/\//i.test(base) ? base : DEFAULT_BRIDGE;
+  return normalizeBridge(custom);
 }
 
 /** Reads one saved setting, falling back when unset or unavailable. */
@@ -107,12 +311,21 @@ export async function getJson(
   timeout = 60000,
 ): Promise<any> {
   const base = await getBridge(providerContext);
-  const response = await providerContext.axios.get(base + path, {
-    headers: { ...providerContext.commonHeaders, Accept: "application/json" },
-    signal,
-    timeout,
-  });
-  return toObject(response?.data);
+  if (!base) throw new Error(SETUP_HINT);
+  try {
+    const response = await providerContext.axios.get(base + path, {
+      headers: { ...providerContext.commonHeaders, Accept: "application/json" },
+      signal,
+      timeout,
+    });
+    return toObject(response?.data);
+  } catch (error: any) {
+    if (error?.name === "CanceledError" || error?.name === "AbortError" || error?.code === "ERR_CANCELED") {
+      throw error;
+    }
+    // A pasted manifest URL that is wrong or offline should say so.
+    throw new Error(`CNCVerse: cannot reach ${base} (${error?.message || "request failed"})`);
+  }
 }
 
 /** Runs `fn` over `items` with at most `limit` in flight; failures become null. */
@@ -352,20 +565,10 @@ export interface BridgeCatalog {
 const MANIFEST_KEY = "cncverse_manifest";
 const MANIFEST_TTL = 3 * 60 * 60 * 1000;
 
-const FALLBACK_CATALOGS: BridgeCatalog[] = [
-  { type: "other", id: "cnc_VegaMovies_other", name: "VegaMovies" },
-  { type: "other", id: "cnc_HDHub4U_other", name: "HDHub4U" },
-  { type: "other", id: "cnc_4KHDHUB_other", name: "4K HDHUB" },
-  { type: "other", id: "cnc_Movies4u_other", name: "Movies4u" },
-  { type: "other", id: "cnc_Netflix_other", name: "Netflix" },
-  { type: "other", id: "cnc_PrimeVideo_other", name: "Prime Video" },
-  { type: "other", id: "cnc_Hotstar_other", name: "Hotstar" },
-  { type: "other", id: "cnc_MovieBoxIN_other", name: "MovieBoxIN" },
-  { type: "tv", id: "cnc_JioTvPlus_tv", name: "Jio Tv +" },
-  { type: "tv", id: "cnc_ClownIPTV_tv", name: "Clown IPTV" },
-];
-
-/** Catalog list from the addon manifest, cached in kvStore. */
+/**
+ * Catalog list from the addon manifest, cached in kvStore. Throws when the
+ * manifest cannot be read, so callers can tell "bridge down" from "no catalogs".
+ */
 export async function bridgeCatalogs(
   providerContext: ProviderContext,
   signal?: AbortSignal,
@@ -377,23 +580,17 @@ export async function bridgeCatalogs(
   } catch {
     // fall through to the network
   }
+  const manifest = await getJson(providerContext, "/manifest.json", signal, timeout);
+  const list: BridgeCatalog[] = (Array.isArray(manifest?.catalogs) ? manifest.catalogs : [])
+    .filter((item: any) => item && typeof item.id === "string" && typeof item.type === "string")
+    .map((item: any) => ({ type: item.type, id: item.id, name: String(item.name || item.id) }));
+  if (!list.length) throw new Error("CNCVerse: the bridge answered but exposes no catalogs");
   try {
-    const manifest = await getJson(providerContext, "/manifest.json", signal, timeout);
-    const list: BridgeCatalog[] = (Array.isArray(manifest?.catalogs) ? manifest.catalogs : [])
-      .filter((item: any) => item && typeof item.id === "string" && typeof item.type === "string")
-      .map((item: any) => ({ type: item.type, id: item.id, name: String(item.name || item.id) }));
-    if (list.length) {
-      try {
-        await providerContext.kvStore?.set(MANIFEST_KEY, { t: Date.now(), list });
-      } catch {
-        // cache is optional
-      }
-      return list;
-    }
+    await providerContext.kvStore?.set(MANIFEST_KEY, { t: Date.now(), list });
   } catch {
-    // use fallback below
+    // cache is optional
   }
-  return FALLBACK_CATALOGS;
+  return list;
 }
 
 /** "VegaMovies (other)" -> "VegaMovies". */

@@ -1,5 +1,14 @@
 import { Catalog, ProviderContext } from "../types";
-import { bridgeCatalogs, catalogTitle, hiddenCatalogs, makeRef } from "./bridge";
+import {
+  bridgeCatalogs,
+  catalogTitle,
+  getBridge,
+  hiddenCatalogs,
+  makeRef,
+  openSetupPage,
+  SETUP_FILTER,
+  SETUP_HELP_FILTER,
+} from "./bridge";
 
 const FALLBACK: Catalog[] = [
   { title: "VegaMovies", filter: "other|cnc_VegaMovies_other" },
@@ -20,7 +29,25 @@ export const catalog = async (params?: {
 }): Promise<Catalog[]> => {
   const providerContext = params?.providerContext;
   if (!providerContext) return FALLBACK;
-  const list = await bridgeCatalogs(providerContext, params?.signal);
+  // Every user runs their own bridge. The app calls this function again when
+  // it refreshes the catalog list, so connect here instead of waiting for the
+  // user to tap a tile: the page's install button saves the manifest URL, and
+  // this same call returns the bridge catalogs right after it closes.
+  if (!(await getBridge(providerContext))) {
+    const saved = await openSetupPage(providerContext);
+    if (!saved) {
+      // Cancelled, blocked, or an app build without injected scripts: leave a
+      // tappable entry that retries the same flow from getPosts.
+      return [{ title: "Connect CNCVerse", filter: SETUP_HELP_FILTER }];
+    }
+  }
+  let list;
+  try {
+    list = await bridgeCatalogs(providerContext, params?.signal);
+  } catch {
+    // A saved but unreachable bridge must not look like a working catalog list.
+    return [{ title: "Bridge unavailable - check settings", filter: SETUP_FILTER }];
+  }
   const hidden = new Set(await hiddenCatalogs(providerContext));
   const seen = new Set<string>();
   const out: Catalog[] = [];
@@ -32,7 +59,7 @@ export const catalog = async (params?: {
     seen.add(filter);
     out.push({ title, filter });
   }
-  return out.length ? out : FALLBACK;
+  return out.length ? out : [{ title: "No catalogs enabled - check settings", filter: SETUP_FILTER }];
 };
 
 export const genres: Catalog[] = [];
